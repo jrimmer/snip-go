@@ -47,14 +47,20 @@ the ported engine tests.
 
 ```bash
 go test ./...
-go test -run TestTokenSavings -v          # human-readable savings table
-go test -bench BenchmarkFilter -benchmem  # ns/op + tokens_in/tokens_out/pct_saved per case
+go test -run 'Test(TokenSavings|TwoPhaseTokenSavings)' -v
+# human-readable one-shot and two-phase savings tables
+
+go test -bench 'Benchmark(Filter|TwoPhaseFilter)' -benchmem -run '^$'
+# ns/op + tokens_in/tokens_out/pct_saved per case
 ```
 
 `bench_test.go` measures filtered-vs-unfiltered token counts over the bundled
-fixtures from upstream snip, using the default token estimate `ceil(len/4)`. The
-benchmark reports `tokens_in`, `tokens_out`, `pct_saved`, `bytes_in`, and
-`bytes_out` as custom metrics alongside throughput.
+fixtures from upstream snip, using the default token estimate `ceil(len/4)`. It
+reports both one-shot `Filter` savings and two-phase `Prepare`/`Apply` savings
+for representative inject filters. The benchmarks report `tokens_in`,
+`tokens_out`, `pct_saved`, `bytes_in`, and `bytes_out` as custom metrics
+alongside throughput; two-phase cases additionally report `raw_tokens_in` and
+`prepared_bytes_in`.
 
 Representative results on an Apple M3 (`go test -run TestTokenSavings -v`):
 
@@ -78,10 +84,24 @@ the command runs (`git log --pretty=...`, `git status --porcelain`). On already
 captured non-injected output, `Filter` can only run the pipeline over the verbose
 shape it receives.
 
-Throughput from `go test -bench BenchmarkFilter -benchmem` on the same machine
-ranges from ~13–42 µs/op for most fixtures, ~68 µs/op for `rails routes`, and
-~134 µs/op for the recursive `ls` fixture. Numbers vary by machine; regenerate
-with the commands above.
+Two-phase results compare raw verbose fixture tokens against filtered output from
+representative post-injection output shapes:
+
+| case | raw tokens in | prepared tokens out | saved | prepared args |
+|---|--:|--:|--:|---|
+| git log | 1306 | 186 | **85.8%** | `log --pretty=format:%h %s (%ar) <%an> --no-merges -n 10` |
+| git status | 272 | 154 | **43.4%** | `status --porcelain` |
+
+Use `Prepare` whenever the caller controls command execution; it is the only way
+for inject filters to capture their intended savings. Use one-shot `Filter` as a
+fallback for already-captured output.
+
+Throughput from `go test -bench 'Benchmark(Filter|TwoPhaseFilter)' -benchmem` on
+the same machine ranges from ~13–61 µs/op for most one-shot fixtures, ~67 µs/op
+for `rails routes`, and ~140 µs/op for the recursive `ls` fixture. The two-phase
+representative cases run in ~4–9 µs/op because the prepared outputs are already
+compact. Numbers vary by machine;
+regenerate with the commands above.
 
 ## License
 

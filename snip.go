@@ -172,6 +172,12 @@ type Plan struct {
 	injected bool
 }
 
+// Injected reports whether Prepare rewrote Args for a matched inject filter.
+func (p Plan) Injected() bool { return p.injected }
+
+// Rewritten reports whether Prepare changed the command args.
+func (p Plan) Rewritten() bool { return p.injected }
+
 // splitArgs mirrors snip's subcommand extraction: the first arg is the
 // subcommand used for matching; the rest are flag args.
 func splitArgs(args []string) (subcommand string, rest []string) {

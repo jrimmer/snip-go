@@ -59,8 +59,8 @@ func TestPrepare_InjectFilterRewritesArgs(t *testing.T) {
 	if !strings.Contains(joined, "-json") {
 		t.Fatalf("expected -json injected, got %v", p.Args)
 	}
-	if !p.injected {
-		t.Fatal("injected flag should be true")
+	if !p.injected || !p.Injected() || !p.Rewritten() {
+		t.Fatal("injected flags should be true")
 	}
 }
 
