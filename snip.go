@@ -262,6 +262,8 @@ func (f *Filterer) Apply(p Plan, out Output) (string, Stats) {
 	// Empty input stays empty. Upstream pipeline.Apply appends a trailing newline
 	// even for empty input; the public API contract intentionally returns "".
 	if input == "" {
+		st.BytesOut = 0
+		st.TokensOut = 0
 		st.Elapsed = time.Since(start)
 		return "", st
 	}
