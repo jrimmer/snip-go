@@ -125,7 +125,6 @@ func TestFilterCloneDeepCopy(t *testing.T) {
 		Name:    "test-clone",
 		Version: 2,
 		Match:   Match{Command: "git", Subcommand: "log"},
-		OnError: "passthrough",
 		Pipeline: Pipeline{
 			{ActionName: "head", Params: map[string]any{"n": 10}},
 			{ActionName: "keep_lines", Params: map[string]any{"pattern": `\S`}},
@@ -220,12 +219,13 @@ func TestFilterClonePreservesNilParams(t *testing.T) {
 }
 
 func TestYAMLBackwardCompatUntaggedFields(t *testing.T) {
-	// Verify that removing yaml:"description" and yaml:"on_error" tags
-	// does not break YAML parsing — yaml.v3 silently ignores unknown keys.
+	// yaml.v3 silently ignores unknown YAML keys. Filters use "on_error" and
+	// "description" which are not mapped to Filter struct fields; this test
+	// confirms those keys do not cause a parse error.
 	input := `
 name: "backward-compat"
 version: 1
-description: "This field has no yaml tag anymore"
+description: "not a tagged field"
 match:
   command: "echo"
 pipeline: []

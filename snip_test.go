@@ -205,6 +205,26 @@ func TestFilter_BothStreams(t *testing.T) {
 	}
 }
 
+func TestFilter_BothStreamsNoTrailingNewline(t *testing.T) {
+	// If stdout has no trailing newline, assemble must insert one before
+	// appending stderr so the last stdout line and first stderr line don't merge.
+	extra := fstest.MapFS{
+		"bothcmd2.yaml": {Data: []byte(
+			"name: bothcmd2\nmatch:\n  command: bothcmd2\nstreams:\n  - stdout\n  - stderr\npipeline:\n  - action: keep_lines\n    pattern: \".\"\n",
+		)},
+	}
+	f, err := New(WithExtraFilters(extra))
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	out := Output{Stdout: "stdout line", Stderr: "stderr line\n"}
+	text, _ := f.Filter("bothcmd2", nil, out)
+	got := strings.Split(strings.TrimRight(text, "\n"), "\n")
+	if len(got) != 2 {
+		t.Fatalf("expected 2 distinct lines, got %d: %q", len(got), text)
+	}
+}
+
 func TestPrepare_CommandOnlyInjectFilterWithDefaults(t *testing.T) {
 	extra := fstest.MapFS{
 		"mytool.yaml": {Data: []byte(

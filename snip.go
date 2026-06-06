@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io/fs"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/jrimmer/snip-go/internal/filter"
@@ -191,7 +192,11 @@ func assemble(f *filter.Filter, out Output) (input string, streams []string) {
 	hasErr := f.HasStream("stderr")
 	switch {
 	case hasOut && hasErr:
-		return out.Stdout + out.Stderr, []string{"stdout", "stderr"}
+		s := out.Stdout
+		if s != "" && out.Stderr != "" && !strings.HasSuffix(s, "\n") {
+			s += "\n"
+		}
+		return s + out.Stderr, []string{"stdout", "stderr"}
 	case hasErr:
 		return out.Stderr, []string{"stderr"}
 	default:

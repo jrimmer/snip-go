@@ -24,8 +24,6 @@ type twoPhaseBenchmarkCase struct {
 }
 
 func stdoutOutput(s string) Output { return Output{Stdout: s} }
-func stderrOutput(s string) Output { return Output{Stderr: s} }
-func bothOutput(s string) Output   { return Output{Stdout: s} }
 
 var benchmarkCases = []benchmarkCase{
 	{Name: "git diff", Command: "git", Args: []string{"diff"}, Fixture: "tests/fixtures/git_diff_raw.txt", Output: stdoutOutput},
