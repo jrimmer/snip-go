@@ -141,9 +141,10 @@ func (f *Filterer) Apply(p Plan, out Output) (text string, stats Stats)
 // Filter is a convenience for callers that cannot rewrite argv. It matches the
 // command and runs the pipeline WITHOUT inject rewrites — it does not call
 // Prepare, because the command already ran as-is. The 125 non-inject filters
-// work fully. For a matched inject-filter, the pipeline runs on non-injected
-// output and typically degrades per the filter's on_error (Degraded=true, raw
-// output returned); use Prepare/Apply to capture those savings.
+// work fully. For a matched inject-filter, the pipeline runs pipeline-only on
+// non-injected output and typically has lower savings. Degraded=true is
+// reserved for pipeline errors or max-input overflow; use Prepare/Apply to
+// capture full inject-filter savings.
 func (f *Filterer) Filter(command string, args []string, out Output) (text string, stats Stats)
 
 type Output struct {

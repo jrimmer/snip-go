@@ -609,6 +609,11 @@ func TestOptions_PopulateConfig(t *testing.T) {
 	if cfg.maxInputBytes != 1024 {
 		t.Fatalf("want 1024, got %d", cfg.maxInputBytes)
 	}
+
+	cfg = newConfig(WithCounter(nil))
+	if cfg.counter != nil {
+		t.Fatal("nil counter option should be recorded for New to reject")
+	}
 }
 ```
 
@@ -659,7 +664,7 @@ func newConfig(opts ...Option) *config {
 	return cfg
 }
 
-// WithCounter injects a token counter (default: bytes/4).
+// WithCounter injects a token counter (default: bytes/4). New rejects nil counters.
 func WithCounter(c Counter) Option { return func(cfg *config) { cfg.counter = c } }
 
 // WithExtraFilters loads additional YAML filters from fsys (root, non-recursive).
@@ -754,6 +759,12 @@ func TestNew_UnknownDisableErrors(t *testing.T) {
 	}
 }
 
+func TestNew_NilCounterErrors(t *testing.T) {
+	if _, err := New(WithCounter(nil)); err == nil {
+		t.Fatal("want error for nil counter")
+	}
+}
+
 func TestNew_UnknownOverrideErrors(t *testing.T) {
 	if _, err := New(WithOverride("does-not-exist", Override{Head: 1})); err == nil {
 		t.Fatal("want error for unknown override target")
@@ -818,6 +829,9 @@ type Filterer struct {
 // override naming a filter that does not exist. The hot path never errors.
 func New(opts ...Option) (*Filterer, error) {
 	cfg := newConfig(opts...)
+	if cfg.counter == nil {
+		return nil, fmt.Errorf("WithCounter: nil Counter")
+	}
 
 	sub, err := fs.Sub(embeddedFilters, "filters")
 	if err != nil {
@@ -984,21 +998,37 @@ func assemble(f *filter.Filter, out Output) (input string, streams []string) {
 	}
 }
 
+// prepareArgs computes injection safely. Upstream Registry.ShouldInject assumes
+// args[0] exists on the no-"--" path; command-only filters such as pytest may
+// be prepared with nil args, so handle that case here to preserve no-panic API
+// discipline while keeping registry.go a verbatim port.
+func prepareArgs(r *filter.Registry, flt *filter.Filter, args []string) ([]string, bool) {
+	if flt.Inject == nil {
+		return append([]string(nil), args...), false
+	}
+	if len(args) == 0 {
+		result := append([]string(nil), flt.Inject.Args...)
+		for flag, val := range flt.Inject.Defaults {
+			result = append(result, flag, val)
+		}
+		return result, true
+	}
+	if rewritten, ok := r.ShouldInject(flt, args); ok {
+		return rewritten, true
+	}
+	return append([]string(nil), args...), false
+}
+
 // Prepare matches a command and returns a Plan. If Matched, run Plan.Args in
 // your sandbox, then pass the captured output to Apply.
 func (f *Filterer) Prepare(command string, args []string) Plan {
 	sub, rest := splitArgs(args)
 	m := f.reg.Match(command, sub, rest)
 	if m == nil {
-		return Plan{Matched: false}
+		return Plan{Matched: false, Args: append([]string(nil), args...)}
 	}
 	cl := m.Clone()
-	finalArgs := args
-	injected := false
-	if rewritten, ok := f.reg.ShouldInject(cl, args); ok {
-		finalArgs = rewritten
-		injected = true
-	}
+	finalArgs, injected := prepareArgs(f.reg, cl, args)
 	return Plan{
 		FilterName: cl.Name,
 		Matched:    true,
@@ -1035,6 +1065,14 @@ func (f *Filterer) Apply(p Plan, out Output) (string, Stats) {
 	st.BytesIn = len(input)
 	st.TokensIn = f.counter.Count(input)
 
+	// Empty input stays empty. Upstream pipeline.Apply appends a trailing newline
+	// even for empty input; the public API contract intentionally returns "".
+	if input == "" {
+		st.Elapsed = time.Since(start)
+		return "", st
+	}
+
+
 	// Oversize backstop: skip the pipeline, return raw input.
 	if f.maxInputBytes > 0 && len(input) > f.maxInputBytes {
 		st.Degraded = true
@@ -1065,18 +1103,19 @@ func (f *Filterer) Apply(p Plan, out Output) (string, Stats) {
 // Filter is a convenience for callers that cannot rewrite argv. It matches the
 // command and runs the pipeline WITHOUT inject rewrites (the command already
 // ran as-is). The 125 non-inject filters work fully; a matched inject-filter
-// runs on non-injected output and typically degrades — use Prepare/Apply for
-// those savings.
+// runs pipeline-only on non-injected output and usually has lower savings;
+// Stats.Degraded is reserved for actual pipeline errors or max-input overflow.
+// Use Prepare/Apply for full inject-filter savings.
 func (f *Filterer) Filter(command string, args []string, out Output) (string, Stats) {
 	sub, rest := splitArgs(args)
 	m := f.reg.Match(command, sub, rest)
 	if m == nil {
-		return f.Apply(Plan{Matched: false}, out)
+		return f.Apply(Plan{Matched: false, Args: append([]string(nil), args...)}, out)
 	}
 	return f.Apply(Plan{
 		FilterName: m.Name,
 		Matched:    true,
-		Args:       args,
+		Args:       append([]string(nil), args...),
 		filter:     m.Clone(),
 		injected:   false,
 	}, out)
@@ -1086,7 +1125,7 @@ func (f *Filterer) Filter(command string, args []string, out Output) (string, St
 - [ ] **Step 4: Run the construction tests**
 
 Run: `go test . -run TestNew -v`
-Expected: PASS for all five `TestNew_*` tests (they exercise `New`, `Prepare`, and `Apply`).
+Expected: PASS for all six `TestNew_*` tests (they exercise `New`, `Prepare`, and `Apply`).
 
 - [ ] **Step 5: Commit**
 
@@ -1100,7 +1139,8 @@ git commit -m "feat: add Filterer with construction, Prepare, Apply, and Filter"
 ## Task 9: Hot-path behavior tests
 
 `snip.go` is already complete after Task 8. This task adds the behavior and
-edge-case coverage (no-match, pure savings, injection, oversize degrade, empty
+edge-case coverage (no-match, pure savings, injection including command-only
+nil-args safety, one-shot inject pipeline-only semantics, oversize degrade, empty
 input, counter routing) as a separate test file. No production code changes —
 if a test fails, fix `snip.go` and note it.
 
@@ -1176,6 +1216,31 @@ func TestPrepare_InjectFilterRewritesArgs(t *testing.T) {
 	}
 }
 
+func TestPrepare_CommandOnlyInjectFilterDoesNotPanic(t *testing.T) {
+	f, _ := New()
+	p := f.Prepare("pytest", nil)
+	if !p.Matched {
+		t.Fatal("pytest should match")
+	}
+	if len(p.Args) == 0 {
+		t.Fatalf("expected pytest inject args, got %v", p.Args)
+	}
+	if !p.injected {
+		t.Fatal("injected flag should be true")
+	}
+}
+
+func TestFilter_InjectFilterOneShotRunsPipelineOnly(t *testing.T) {
+	f, _ := New()
+	_, st := f.Filter("go", []string{"test", "./..."}, Output{Stdout: "plain non-json go test output\n"})
+	if !st.Matched {
+		t.Fatal("go-test should match")
+	}
+	if st.Degraded {
+		t.Fatalf("one-shot inject filter should only degrade on pipeline error/oversize, got %+v", st)
+	}
+}
+
 func TestApply_MaxInputBytesDegrades(t *testing.T) {
 	f, _ := New(WithMaxInputBytes(8))
 	p := f.Prepare("go", []string{"test"})
@@ -1199,10 +1264,12 @@ func TestApply_EmptyInput(t *testing.T) {
 	f, _ := New()
 	p := f.Prepare("go", []string{"test"})
 	text, st := f.Apply(p, Output{})
-	if st.TokensIn != 0 || st.SavingsRatio != 0 {
+	if text != "" {
+		t.Fatalf("empty input should return empty text, got %q", text)
+	}
+	if st.TokensIn != 0 || st.TokensOut != 0 || st.SavingsRatio != 0 {
 		t.Fatalf("empty input stats wrong: %+v", st)
 	}
-	_ = text
 }
 
 func TestApply_CounterInjectionRoutes(t *testing.T) {
@@ -1367,7 +1434,7 @@ func ExampleFilterer_Filter() {
 	}
 	out := snip.Output{Stdout: "ok\nok\nok\n", ExitCode: 0}
 	text, stats := f.Filter("go", []string{"build", "./..."}, out)
-	fmt.Printf("matched=%v saved=%d\n", stats.Matched, stats.TokensSaved >= 0)
+	fmt.Printf("matched=%v saved=%v\n", stats.Matched, stats.TokensSaved >= 0)
 	_ = text
 	// Output: matched=true saved=true
 }
@@ -1474,5 +1541,8 @@ git commit -m "docs: add README, runnable example, and license" --author="Jason 
   `Filterer` that produced it. Don't share Plans across Filterers.
 - **Degrade paths:** two of them — oversize (`WithMaxInputBytes`) and pipeline
   error — both set `Degraded`/`Err`, return raw input, and report `TokensSaved=0`.
+  One-shot inject filters are pipeline-only, not automatically `Degraded`.
+- **Empty input:** `Filterer.Apply` must return `""` before calling `pipeline.Apply`; the internal pipeline appends a newline for empty input, but the public contract does not.
+- **Nil counter:** `New(WithCounter(nil))` must return an error so the hot path cannot panic.
 - **No globals:** unlike snip, neither `embeddedFilters` nor the action map is
   reachable/mutable from outside; the `Filterer` is immutable post-`New`.

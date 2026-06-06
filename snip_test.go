@@ -77,6 +77,39 @@ func TestPrepare_CommandOnlyInjectFilterDoesNotPanic(t *testing.T) {
 	}
 }
 
+func TestPrepare_CommandOnlyInjectFilterPreservesFlagValues(t *testing.T) {
+	f, _ := New()
+	p := f.Prepare("pytest", []string{"-k", "foo", "tests/"})
+	if !p.Matched {
+		t.Fatal("pytest should match")
+	}
+	want := []string{"--tb=line", "-q", "-k", "foo", "tests/"}
+	if strings.Join(p.Args, "\x00") != strings.Join(want, "\x00") {
+		t.Fatalf("pytest args: want %v got %v", want, p.Args)
+	}
+}
+
+func TestPrepare_CommandOnlyInjectFilterRespectsDashDash(t *testing.T) {
+	f, _ := New()
+	p := f.Prepare("pytest", []string{"tests/", "--", "-k", "literal"})
+	want := []string{"--tb=line", "-q", "tests/", "--", "-k", "literal"}
+	if strings.Join(p.Args, "\x00") != strings.Join(want, "\x00") {
+		t.Fatalf("pytest args: want %v got %v", want, p.Args)
+	}
+}
+
+func TestPrepare_CommandOnlyInjectFilterSkipIfPresent(t *testing.T) {
+	f, _ := New()
+	p := f.Prepare("pytest", []string{"-q", "tests/"})
+	want := []string{"-q", "tests/"}
+	if p.injected {
+		t.Fatal("injected flag should be false when skip flag is present")
+	}
+	if strings.Join(p.Args, "\x00") != strings.Join(want, "\x00") {
+		t.Fatalf("pytest args: want %v got %v", want, p.Args)
+	}
+}
+
 func TestFilter_InjectFilterOneShotRunsPipelineOnly(t *testing.T) {
 	f, _ := New()
 	_, st := f.Filter("go", []string{"test", "./..."}, Output{Stdout: "plain non-json go test output\n"})

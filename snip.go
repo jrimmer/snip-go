@@ -46,6 +46,9 @@ func New(opts ...Option) (*Filterer, error) {
 		byName[f.Name] = i
 	}
 	for _, xfs := range cfg.extra {
+		if xfs == nil {
+			return nil, fmt.Errorf("WithExtraFilters: nil fs.FS")
+		}
 		extra, err := filter.LoadFS(xfs)
 		if err != nil {
 			return nil, fmt.Errorf("load extra filters: %w", err)
@@ -201,22 +204,61 @@ func prepareArgs(r *filter.Registry, flt *filter.Filter, args []string) ([]strin
 	if flt.Inject == nil {
 		return append([]string(nil), args...), false
 	}
-	if len(args) == 0 {
-		result := append([]string(nil), flt.Inject.Args...)
-		defaultKeys := make([]string, 0, len(flt.Inject.Defaults))
-		for flag := range flt.Inject.Defaults {
-			defaultKeys = append(defaultKeys, flag)
-		}
-		sort.Strings(defaultKeys)
-		for _, flag := range defaultKeys {
-			result = append(result, flag, flt.Inject.Defaults[flag])
-		}
-		return result, true
+	// Upstream ShouldInject assumes args[0] is a subcommand. For command-only
+	// filters (pytest), inject before the full arg list instead of after args[0].
+	if flt.Match.Subcommand == "" {
+		return injectCommandOnly(flt, args)
 	}
 	if rewritten, ok := r.ShouldInject(flt, args); ok {
 		return rewritten, true
 	}
 	return append([]string(nil), args...), false
+}
+
+func injectCommandOnly(flt *filter.Filter, args []string) ([]string, bool) {
+	for _, skip := range flt.Inject.SkipIfPresent {
+		for _, arg := range args {
+			if len(arg) >= len(skip) && arg[:len(skip)] == skip {
+				return append([]string(nil), args...), false
+			}
+		}
+	}
+
+	dashDashIdx := -1
+	for i, a := range args {
+		if a == "--" {
+			dashDashIdx = i
+			break
+		}
+	}
+	before, after := args, []string(nil)
+	if dashDashIdx >= 0 {
+		before = args[:dashDashIdx]
+		after = args[dashDashIdx:]
+	}
+
+	result := make([]string, 0, len(args)+len(flt.Inject.Args)+len(flt.Inject.Defaults)*2)
+	result = append(result, flt.Inject.Args...)
+	defaultKeys := make([]string, 0, len(flt.Inject.Defaults))
+	for flag := range flt.Inject.Defaults {
+		found := false
+		for _, arg := range before {
+			if len(arg) >= len(flag) && arg[:len(flag)] == flag {
+				found = true
+				break
+			}
+		}
+		if !found {
+			defaultKeys = append(defaultKeys, flag)
+		}
+	}
+	sort.Strings(defaultKeys)
+	for _, flag := range defaultKeys {
+		result = append(result, flag, flt.Inject.Defaults[flag])
+	}
+	result = append(result, before...)
+	result = append(result, after...)
+	return result, true
 }
 
 // Prepare matches a command and returns a Plan. If Matched, run Plan.Args in

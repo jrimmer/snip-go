@@ -39,6 +39,12 @@ func TestNew_NilCounterErrors(t *testing.T) {
 	}
 }
 
+func TestNew_NilExtraFiltersErrors(t *testing.T) {
+	if _, err := New(WithExtraFilters(nil)); err == nil {
+		t.Fatal("want error for nil extra filter fs")
+	}
+}
+
 func TestNew_UnknownOverrideErrors(t *testing.T) {
 	if _, err := New(WithOverride("does-not-exist", Override{Head: 1})); err == nil {
 		t.Fatal("want error for unknown override target")
