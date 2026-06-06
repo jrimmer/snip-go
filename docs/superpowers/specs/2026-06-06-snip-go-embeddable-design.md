@@ -167,7 +167,9 @@ decides how to recombine, mirroring snip's "re-emit unconsumed stderr" behavior)
 
 ## Behavior contract
 
-- **No match** → `Matched=false`, `text` = the filter's input streams unchanged,
+- **No match** → `Matched=false`, `text = out.Stdout` (stderr is left for the
+  caller to recombine, matching snip's passthrough behavior), `Filter=""`,
+  `BytesIn/Out` and `TokensIn/Out` both measured against `out.Stdout`,
   `TokensSaved=0`, `SavingsRatio=0`.
 - **Filter error** → graceful degradation: `Degraded=true`, `Err` set, `text` =
   raw input, stats computed against raw (so `TokensSaved=0`). Never an error
