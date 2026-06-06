@@ -574,3 +574,236 @@ func TestGetAction(t *testing.T) {
 		t.Error("expected nonexistent action to not be found")
 	}
 }
+
+func TestJsonSchema(t *testing.T) {
+	input := lines(`{"name":"snip","count":42,"active":true,"extra":null}`)
+	res, err := jsonSchema(input, map[string]any{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	joined := strings.Join(res.Lines, "\n")
+	for _, want := range []string{"string", "number", "bool", "null"} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("expected %q in schema output, got %q", want, joined)
+		}
+	}
+}
+
+func TestJsonSchemaMaxDepth(t *testing.T) {
+	input := lines(`{"a":{"b":{"c":{"d":"deep"}}}}`)
+	res, err := jsonSchema(input, map[string]any{"max_depth": 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	joined := strings.Join(res.Lines, "\n")
+	if !strings.Contains(joined, "...") {
+		t.Errorf("expected '...' at max depth, got %q", joined)
+	}
+}
+
+func TestJsonSchemaInvalidJSON(t *testing.T) {
+	_, err := jsonSchema(lines(`not json`), map[string]any{})
+	if err == nil {
+		t.Fatal("expected error for invalid JSON input")
+	}
+}
+
+func TestExtractSchemaEdgeCases(t *testing.T) {
+	if got := extractSchema(map[string]any{}, 0, 3); got != "{}" {
+		t.Errorf("empty map: got %q, want {}", got)
+	}
+	if got := extractSchema([]any{}, 0, 3); got != "[]" {
+		t.Errorf("empty slice: got %q, want []", got)
+	}
+	if got := extractSchema([]any{"hello"}, 0, 3); got != "[string]" {
+		t.Errorf("string array: got %q, want [string]", got)
+	}
+}
+
+func TestJsonExtractWithFormat(t *testing.T) {
+	input := lines(`{"name":"snip","version":"0.1"}`)
+	res, err := jsonExtract(input, map[string]any{
+		"fields": []any{"name", "version"},
+		"format": `{{.name}}@{{.version}}`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	joined := strings.Join(res.Lines, "\n")
+	if !strings.Contains(joined, "snip@0.1") {
+		t.Errorf("got %q, want snip@0.1", joined)
+	}
+}
+
+func TestNdjsonStreamWithFormat(t *testing.T) {
+	input := lines(
+		`{"action":"run","pkg":"foo"}`,
+		`{"action":"pass","pkg":"foo"}`,
+		`{"action":"run","pkg":"bar"}`,
+	)
+	res, err := ndjsonStream(input, map[string]any{
+		"group_by": "pkg",
+		"format":   "{{.Key}}: {{.Count}}",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Lines) != 2 {
+		t.Fatalf("got %d lines, want 2: %v", len(res.Lines), res.Lines)
+	}
+	if !strings.Contains(res.Lines[0], "foo: 2") {
+		t.Errorf("expected 'foo: 2' in first line, got %q", res.Lines[0])
+	}
+}
+
+func TestRegexExtractNoFormat(t *testing.T) {
+	input := lines("file: main.go line: 42", "file: utils.go line: 10")
+	res, err := regexExtract(input, map[string]any{
+		"pattern": `file: (\S+) line: (\d+)`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Lines) != 2 {
+		t.Fatalf("got %d lines", len(res.Lines))
+	}
+	if res.Lines[0] != "main.go 42" {
+		t.Errorf("got %q, want %q", res.Lines[0], "main.go 42")
+	}
+}
+
+func TestRegexExtractNoFormatNoGroups(t *testing.T) {
+	// No capture groups: the full match is returned.
+	input := lines("error: something failed", "warning: minor issue")
+	res, err := regexExtract(input, map[string]any{
+		"pattern": `^error:.*`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Lines) != 1 {
+		t.Fatalf("got %d lines: %v", len(res.Lines), res.Lines)
+	}
+	if res.Lines[0] != "error: something failed" {
+		t.Errorf("got %q", res.Lines[0])
+	}
+}
+
+func TestDedupWithNormalizers(t *testing.T) {
+	input := lines("error at /path/a:1", "error at /path/b:2", "error at /path/c:3")
+	res, err := dedup(input, map[string]any{
+		"normalize": []any{` at \S+`},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Lines) != 1 {
+		t.Fatalf("normalizer should collapse 3 identical lines to 1, got: %v", res.Lines)
+	}
+	if !strings.Contains(res.Lines[0], "x3") {
+		t.Errorf("expected x3 in output, got %q", res.Lines[0])
+	}
+}
+
+func TestDedupWithTop(t *testing.T) {
+	input := lines("a", "b", "b", "c", "c", "c")
+	res, err := dedup(input, map[string]any{"top": 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Lines) != 2 {
+		t.Fatalf("got %d lines, want 2: %v", len(res.Lines), res.Lines)
+	}
+	// c (x3) should be more frequent than b (x2).
+	if !strings.HasPrefix(res.Lines[0], "c") {
+		t.Errorf("expected c first (most frequent), got %q", res.Lines[0])
+	}
+}
+
+func TestGetIntFloat64(t *testing.T) {
+	// JSON/YAML unmarshal integers as float64; getInt must handle it.
+	params := map[string]any{"n": float64(42)}
+	if got := getInt(params, "n", 0); got != 42 {
+		t.Errorf("got %d, want 42", got)
+	}
+}
+
+func TestCompilePatternErrors(t *testing.T) {
+	if _, err := compilePattern(map[string]any{}, "pattern"); err == nil {
+		t.Error("expected error for missing pattern key")
+	}
+	if _, err := compilePattern(map[string]any{"pattern": `[invalid`}, "pattern"); err == nil {
+		t.Error("expected error for invalid regex")
+	}
+}
+
+func TestToStringSliceNonStringItem(t *testing.T) {
+	_, ok := toStringSlice([]any{"valid", 42})
+	if ok {
+		t.Error("expected ok=false when []any contains non-string item")
+	}
+}
+
+func TestToStringSliceUnknownType(t *testing.T) {
+	_, ok := toStringSlice(123)
+	if ok {
+		t.Error("expected ok=false for non-slice input")
+	}
+}
+
+func TestGetIntInt64(t *testing.T) {
+	params := map[string]any{"n": int64(99)}
+	if got := getInt(params, "n", 0); got != 99 {
+		t.Errorf("got %d, want 99", got)
+	}
+}
+
+func TestGetIntUnknownType(t *testing.T) {
+	params := map[string]any{"n": "not-a-number"}
+	if got := getInt(params, "n", 42); got != 42 {
+		t.Errorf("expected default 42, got %d", got)
+	}
+}
+
+func TestJsonExtractErrors(t *testing.T) {
+	if _, err := jsonExtract(lines(`{}`), map[string]any{}); err == nil {
+		t.Error("expected error for missing 'fields' param")
+	}
+	if _, err := jsonExtract(lines(`{}`), map[string]any{"fields": 123}); err == nil {
+		t.Error("expected error for non-slice 'fields'")
+	}
+	if _, err := jsonExtract(lines(`not json`), map[string]any{"fields": []any{"x"}}); err == nil {
+		t.Error("expected error for invalid JSON")
+	}
+}
+
+func TestFormatTemplateErrors(t *testing.T) {
+	if _, err := formatTemplate(lines("a"), map[string]any{}); err == nil {
+		t.Error("expected error for missing 'template' param")
+	}
+	if _, err := formatTemplate(lines("a"), map[string]any{"template": "{{.invalid"}); err == nil {
+		t.Error("expected error for invalid template syntax")
+	}
+}
+
+func TestMatchOutputInvalidUnless(t *testing.T) {
+	input := lines("some output")
+	_, err := matchOutput(input, map[string]any{
+		"pattern": `.*`,
+		"unless":  `[invalid`,
+	})
+	if err == nil {
+		t.Error("expected error for invalid unless regex")
+	}
+}
+
+func TestNdjsonStreamInvalidFormat(t *testing.T) {
+	input := lines(`{"pkg":"foo"}`)
+	_, err := ndjsonStream(input, map[string]any{
+		"group_by": "pkg",
+		"format":   "{{.invalid",
+	})
+	if err == nil {
+		t.Error("expected error for invalid format template")
+	}
+}

@@ -402,3 +402,82 @@ func TestHasAnyFilterPathPrefixNormalization(t *testing.T) {
 		t.Error("empty command must not match anything")
 	}
 }
+
+func TestShouldInjectWithDashDash(t *testing.T) {
+	f := Filter{
+		Name: "git-log",
+		Inject: &Inject{
+			Args:     []string{"--oneline"},
+			Defaults: map[string]string{"-n": "10"},
+		},
+	}
+	reg := NewRegistry(nil)
+
+	// Injected args must land before "--"; passthrough args after "--" must be preserved.
+	args, injected := reg.ShouldInject(&f, []string{"log", "main..HEAD", "--", "src/"})
+	if !injected {
+		t.Fatal("expected injection")
+	}
+
+	dashIdx, onelineIdx, nIdx, srcIdx := -1, -1, -1, -1
+	for i, a := range args {
+		switch a {
+		case "--":
+			dashIdx = i
+		case "--oneline":
+			onelineIdx = i
+		case "-n":
+			nIdx = i
+		case "src/":
+			srcIdx = i
+		}
+	}
+
+	if dashIdx < 0 {
+		t.Fatalf("-- missing from result: %v", args)
+	}
+	if onelineIdx < 0 {
+		t.Fatalf("--oneline missing: %v", args)
+	}
+	if nIdx < 0 {
+		t.Fatalf("-n missing: %v", args)
+	}
+	if srcIdx < 0 {
+		t.Fatalf("src/ missing: %v", args)
+	}
+	if onelineIdx >= dashIdx {
+		t.Errorf("--oneline (idx %d) must precede -- (idx %d): %v", onelineIdx, dashIdx, args)
+	}
+	if nIdx >= dashIdx {
+		t.Errorf("-n (idx %d) must precede -- (idx %d): %v", nIdx, dashIdx, args)
+	}
+	if srcIdx <= dashIdx {
+		t.Errorf("src/ (idx %d) must follow -- (idx %d): %v", srcIdx, dashIdx, args)
+	}
+}
+
+func TestShouldInjectWithDashDashUserFlagWins(t *testing.T) {
+	f := Filter{
+		Name: "git-log",
+		Inject: &Inject{
+			Args:     []string{"--oneline"},
+			Defaults: map[string]string{"-n": "10"},
+		},
+	}
+	reg := NewRegistry(nil)
+
+	// User supplied -n before "--": default must not be injected again.
+	args, injected := reg.ShouldInject(&f, []string{"log", "-n", "50", "--", "src/"})
+	if !injected {
+		t.Fatal("expected injection")
+	}
+	nCount := 0
+	for _, a := range args {
+		if a == "-n" {
+			nCount++
+		}
+	}
+	if nCount != 1 {
+		t.Errorf("-n appears %d times, want 1: %v", nCount, args)
+	}
+}

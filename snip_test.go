@@ -3,6 +3,7 @@ package snip
 import (
 	"strings"
 	"testing"
+	"testing/fstest"
 )
 
 // stubCounter returns a fixed count per call to prove Counter injection routes.
@@ -158,5 +159,85 @@ func TestApply_CounterInjectionRoutes(t *testing.T) {
 	_, st := f.Apply(p, Output{Stdout: "anything\n"})
 	if st.TokensIn != 7 || st.TokensOut != 7 {
 		t.Fatalf("counter not used: in=%d out=%d", st.TokensIn, st.TokensOut)
+	}
+}
+
+func TestFilter_StderrOnlyStream(t *testing.T) {
+	extra := fstest.MapFS{
+		"errcmd.yaml": {Data: []byte(
+			"name: errcmd\nmatch:\n  command: errcmd\nstreams:\n  - stderr\npipeline:\n  - action: head\n    n: 5\n",
+		)},
+	}
+	f, err := New(WithExtraFilters(extra))
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	out := Output{Stdout: "stdout content\n", Stderr: "errline1\nerrline2\n"}
+	text, st := f.Filter("errcmd", nil, out)
+	if len(st.Streams) != 1 || st.Streams[0] != "stderr" {
+		t.Fatalf("expected Streams=[stderr], got %v", st.Streams)
+	}
+	if !strings.Contains(text, "errline1") {
+		t.Fatalf("expected stderr content in output, got %q", text)
+	}
+	if strings.Contains(text, "stdout content") {
+		t.Fatalf("stdout should not appear for stderr-only filter, got %q", text)
+	}
+}
+
+func TestFilter_BothStreams(t *testing.T) {
+	extra := fstest.MapFS{
+		"bothcmd.yaml": {Data: []byte(
+			"name: bothcmd\nmatch:\n  command: bothcmd\nstreams:\n  - stdout\n  - stderr\npipeline:\n  - action: head\n    n: 10\n",
+		)},
+	}
+	f, err := New(WithExtraFilters(extra))
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	out := Output{Stdout: "stdline\n", Stderr: "errline\n"}
+	text, st := f.Filter("bothcmd", nil, out)
+	if len(st.Streams) != 2 {
+		t.Fatalf("expected 2 streams, got %v", st.Streams)
+	}
+	if !strings.Contains(text, "stdline") || !strings.Contains(text, "errline") {
+		t.Fatalf("expected both streams in output, got %q", text)
+	}
+}
+
+func TestPrepare_CommandOnlyInjectFilterWithDefaults(t *testing.T) {
+	extra := fstest.MapFS{
+		"mytool.yaml": {Data: []byte(
+			"name: mytool\nmatch:\n  command: mytool\ninject:\n  args:\n    - \"--verbose\"\n  defaults:\n    \"--format\": plain\n    \"--timeout\": \"30\"\n",
+		)},
+	}
+	f, err := New(WithExtraFilters(extra))
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	// No user args: both inject.args and defaults should be injected.
+	p := f.Prepare("mytool", nil)
+	if !p.Matched || !p.injected {
+		t.Fatalf("expected match+injection, got Matched=%v injected=%v", p.Matched, p.injected)
+	}
+	joined := strings.Join(p.Args, " ")
+	if !strings.Contains(joined, "--verbose") {
+		t.Errorf("missing --verbose in args: %v", p.Args)
+	}
+	if !strings.Contains(joined, "--format") || !strings.Contains(joined, "plain") {
+		t.Errorf("missing --format default: %v", p.Args)
+	}
+	if !strings.Contains(joined, "--timeout") || !strings.Contains(joined, "30") {
+		t.Errorf("missing --timeout default: %v", p.Args)
+	}
+
+	// User-supplied --format= should suppress the default.
+	p2 := f.Prepare("mytool", []string{"--format=json"})
+	joined2 := strings.Join(p2.Args, " ")
+	if !strings.Contains(joined2, "--format=json") {
+		t.Errorf("user's --format=json should survive: %v", p2.Args)
+	}
+	if strings.Count(joined2, "--format") > 1 {
+		t.Errorf("default --format should not duplicate user-supplied flag: %v", p2.Args)
 	}
 }
