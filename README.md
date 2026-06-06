@@ -43,6 +43,9 @@ The 131 YAML filters are vendored from upstream snip under `filters/`. Re-sync
 with `./sync-filters.sh [path-to-snip]` (default `../snip`), which also re-runs
 the ported engine tests.
 
+The engine and filters were ported from upstream snip at commit
+[`d3f95cf`](https://github.com/jrimmer/snip/commit/d3f95cf).
+
 ## Testing and benchmarks
 
 ```bash
