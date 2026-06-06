@@ -99,7 +99,13 @@ func (r *Registry) ShouldInject(f *Filter, args []string) ([]string, bool) {
 		result = append(result, args[:dashDashIdx]...)
 		result = append(result, f.Inject.Args...)
 		// Inject defaults before user args so user flags win (last-flag-wins semantics)
-		for flag, val := range f.Inject.Defaults {
+		defaultKeys := make([]string, 0, len(f.Inject.Defaults))
+		for flag := range f.Inject.Defaults {
+			defaultKeys = append(defaultKeys, flag)
+		}
+		sort.Strings(defaultKeys)
+		for _, flag := range defaultKeys {
+			val := f.Inject.Defaults[flag]
 			found := false
 			for _, arg := range result {
 				if strings.HasPrefix(arg, flag) {
@@ -122,7 +128,13 @@ func (r *Registry) ShouldInject(f *Filter, args []string) ([]string, bool) {
 		result = append(result, args[0])
 		result = append(result, f.Inject.Args...)
 		// Inject defaults before user args so user flags win (last-flag-wins semantics)
-		for flag, val := range f.Inject.Defaults {
+		defaultKeys2 := make([]string, 0, len(f.Inject.Defaults))
+		for flag := range f.Inject.Defaults {
+			defaultKeys2 = append(defaultKeys2, flag)
+		}
+		sort.Strings(defaultKeys2)
+		for _, flag := range defaultKeys2 {
+			val := f.Inject.Defaults[flag]
 			found := false
 			for _, arg := range result {
 				if strings.HasPrefix(arg, flag) {

@@ -7,6 +7,7 @@ package snip
 import (
 	"fmt"
 	"io/fs"
+	"sort"
 	"time"
 
 	"github.com/jrimmer/snip-go/internal/filter"
@@ -202,8 +203,13 @@ func prepareArgs(r *filter.Registry, flt *filter.Filter, args []string) ([]strin
 	}
 	if len(args) == 0 {
 		result := append([]string(nil), flt.Inject.Args...)
-		for flag, val := range flt.Inject.Defaults {
-			result = append(result, flag, val)
+		defaultKeys := make([]string, 0, len(flt.Inject.Defaults))
+		for flag := range flt.Inject.Defaults {
+			defaultKeys = append(defaultKeys, flag)
+		}
+		sort.Strings(defaultKeys)
+		for _, flag := range defaultKeys {
+			result = append(result, flag, flt.Inject.Defaults[flag])
 		}
 		return result, true
 	}

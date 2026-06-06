@@ -3,6 +3,8 @@
 # Usage: ./sync-filters.sh [path-to-snip]   (default: ../snip)
 set -euo pipefail
 SNIP="${1:-../snip}"
+# NOTE: registry.go has a local patch (sorted Inject.Defaults iteration for
+# deterministic argv). After syncing, re-apply by hand or keep this script updated.
 
 cp "$SNIP"/filters/*.yaml filters/
 cp "$SNIP"/tests/fixtures/*.txt tests/fixtures/

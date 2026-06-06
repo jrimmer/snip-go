@@ -45,6 +45,24 @@ func TestNew_UnknownOverrideErrors(t *testing.T) {
 	}
 }
 
+func TestNew_OverrideChangesFilterBehavior(t *testing.T) {
+	extra := fstest.MapFS{
+		"headcmd.yaml": {Data: []byte(
+			"name: headcmd\nmatch:\n  command: headcmd\npipeline:\n  - action: head\n    n: 100\n",
+		)},
+	}
+	f, err := New(WithExtraFilters(extra), WithOverride("headcmd", Override{Head: 2}))
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	in := "line1\nline2\nline3\nline4\n"
+	text, _ := f.Filter("headcmd", nil, Output{Stdout: in})
+	// After override head:100 → head:2, only 2 lines + footer should appear.
+	if strings.Contains(text, "line3") || strings.Contains(text, "line4") {
+		t.Fatalf("Override did not cap head: got %q", text)
+	}
+}
+
 func TestNew_ExtraFilterOverridesByName(t *testing.T) {
 	// Replace go-test with a no-pipeline passthrough of the same name.
 	extra := fstest.MapFS{
