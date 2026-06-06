@@ -43,6 +43,46 @@ The 131 YAML filters are vendored from upstream snip under `filters/`. Re-sync
 with `./sync-filters.sh [path-to-snip]` (default `../snip`), which also re-runs
 the ported engine tests.
 
+## Testing and benchmarks
+
+```bash
+go test ./...
+go test -run TestTokenSavings -v          # human-readable savings table
+go test -bench BenchmarkFilter -benchmem  # ns/op + tokens_in/tokens_out/pct_saved per case
+```
+
+`bench_test.go` measures filtered-vs-unfiltered token counts over the bundled
+fixtures from upstream snip, using the default token estimate `ceil(len/4)`. The
+benchmark reports `tokens_in`, `tokens_out`, `pct_saved`, `bytes_in`, and
+`bytes_out` as custom metrics alongside throughput.
+
+Representative results on an Apple M3 (`go test -run TestTokenSavings -v`):
+
+| case | tokens in | tokens out | saved |
+|---|--:|--:|--:|
+| git diff | 1195 | 222 | **81.4%** |
+| git log | 1306 | 1294 | 0.9% |
+| git status | 272 | 287 | 0.0% |
+| go test | 1629 | 5 | **99.7%** |
+| cargo test | 832 | 7 | **99.2%** |
+| bundle install | 196 | 11 | **94.4%** |
+| ls -lR | 482 | 237 | **50.8%** |
+| rails migrate | 165 | 9 | **94.5%** |
+| rails routes | 1119 | 12 | **98.9%** |
+| rspec | 187 | 89 | **52.4%** |
+
+These numbers are intentionally fixture-based and machine-independent except for
+throughput. The low `git log` / `git status` one-shot savings are expected: those
+are inject filters whose biggest gains require `Prepare` to rewrite argv before
+the command runs (`git log --pretty=...`, `git status --porcelain`). On already
+captured non-injected output, `Filter` can only run the pipeline over the verbose
+shape it receives.
+
+Throughput from `go test -bench BenchmarkFilter -benchmem` on the same machine
+ranges from ~13–42 µs/op for most fixtures, ~68 µs/op for `rails routes`, and
+~134 µs/op for the recursive `ls` fixture. Numbers vary by machine; regenerate
+with the commands above.
+
 ## License
 
 MIT (inherits snip's license; filters and engine are ported from snip).
