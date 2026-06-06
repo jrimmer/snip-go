@@ -23,7 +23,9 @@ layers are dead weight in a server.
 - No SQLite. Savings stats are **returned** from the call, not persisted by the library.
 - Pure filtering of already-captured output (no command execution by the library).
 - Pluggable token counter (default `len/4`; scout can inject a real tokenizer).
-- Embedded default filters with runtime add/disable/override.
+- Embedded default filters with **construction-time** add/disable/override (the
+  `Filterer` is immutable after `New`; per-call overrides are a future
+  extension if scout ever needs them).
 - Library discipline: never prints, never writes disk, never spawns processes, never panics.
 
 ## Non-goals
@@ -109,7 +111,7 @@ func WithCounter(c Counter) Option           // default: len/4
 func WithExtraFilters(fsys fs.FS) Option      // load additional YAML filters
 func WithDisabled(names ...string) Option     // disable specific built-ins
 func WithOverride(name string, o Override) Option // tune head/tail/truncate/keep/remove
-func WithMaxInputBytes(n int) Option          // ReDoS/oversize guard; 0 = unlimited (default)
+func WithMaxInputBytes(n int) Option          // cost backstop; 0 = unlimited (default). See contract below.
 
 type Filterer struct { /* registry + counter + config, all immutable post-New */ }
 
@@ -122,13 +124,26 @@ type Plan struct {
     FilterName string   // "" if no filter matched
     Matched    bool
     Args       []string // possibly-rewritten args to run
+
+    // Unexported snapshot taken at Prepare time. Apply uses this resolved
+    // filter directly — it does NOT re-match by name — so the config and
+    // overrides active when Prepare ran are pinned into the Plan. A Plan is
+    // only valid with the Filterer that produced it.
+    filter   *filter.Filter
+    injected bool
 }
 
 // Apply filters captured output per a Plan, returning filtered text and stats.
+// It applies p.filter's pipeline to out; it never re-runs matching or injection
+// (injection, if any, already happened in Prepare and is reflected in p.Args).
 func (f *Filterer) Apply(p Plan, out Output) (text string, stats Stats)
 
-// Filter is a one-shot Prepare+Apply for callers that cannot rewrite argv.
-// Skips injection: the 6 inject-filters degrade to pipeline-only.
+// Filter is a convenience for callers that cannot rewrite argv. It matches the
+// command and runs the pipeline WITHOUT inject rewrites — it does not call
+// Prepare, because the command already ran as-is. The 125 non-inject filters
+// work fully. For a matched inject-filter, the pipeline runs on non-injected
+// output and typically degrades per the filter's on_error (Degraded=true, raw
+// output returned); use Prepare/Apply to capture those savings.
 func (f *Filterer) Filter(command string, args []string, out Output) (text string, stats Stats)
 
 type Output struct {
@@ -140,13 +155,18 @@ type Output struct {
 type Stats struct {
     Filter       string        // filter name, "" if none matched
     Matched      bool
-    BytesIn      int
-    BytesOut     int
-    TokensIn     int
-    TokensOut    int
+    Streams      []string      // streams the filter consumed: ["stdout"], ["stderr"], or both.
+                               // Tells the caller what `text` represents so it can recombine
+                               // the unconsumed stream from its own Output.
+    BytesIn      int           // bytes of consumed input (assembled from Streams)
+    BytesOut     int           // bytes of filtered output (== len(text))
+    TokensIn     int           // tokens of consumed input (via Counter)
+    TokensOut    int           // tokens of filtered output (via Counter)
     TokensSaved  int           // max(0, TokensIn-TokensOut)
     SavingsRatio float64       // TokensSaved / TokensIn, 0..1 (0 if TokensIn==0)
-    Degraded     bool          // filter errored; raw output returned
+    RawStdoutBytes int         // len(out.Stdout), regardless of consumption
+    RawStderrBytes int         // len(out.Stderr), regardless of consumption
+    Degraded     bool          // filter errored or input exceeded max; raw output returned
     Err          string        // non-empty iff Degraded
     Elapsed      time.Duration // filtering wall time
 }
@@ -154,23 +174,42 @@ type Stats struct {
 type Counter interface{ Count(s string) int }
 ```
 
+`Streams` plus `RawStdoutBytes`/`RawStderrBytes` were chosen over the alternative
+of a separate `Result` struct with `ConsumedStdout`/`ConsumedStderr` bools: it
+keeps the idiomatic `(text, Stats)` return and still gives scout everything it
+needs to recombine streams and audit total bytes entering context. Raw counts
+are kept as **bytes, not tokens**, on purpose — tokenizing an unconsumed stream
+would impose the injected `Counter`'s cost on data the filter never touched.
+Scout can tokenize a raw stream itself with its own `Counter` if it wants a
+token figure for it.
+
 ### Stream selection and stats input
 
 Stats are measured against the bytes the filter actually consumes. snip's
 filters declare `streams` (stdout, stderr, or both). `Apply` builds the pipeline
 input the same way snip does (`buildPipelineInput`): stdout-only, stderr-only,
 or stdout+stderr concatenated. `BytesIn`/`TokensIn` measure that assembled
-input; `BytesOut`/`TokensOut` measure the filtered result. Streams not consumed
-by the filter are not counted and are returned to the caller unchanged via the
-`Output` it already holds (the library returns only the filtered text; scout
-decides how to recombine, mirroring snip's "re-emit unconsumed stderr" behavior).
+input; `BytesOut`/`TokensOut` measure the filtered result. `Stats.Streams`
+records which streams were consumed so the caller knows what `text` represents.
+Streams not consumed by the filter are not counted and are returned to the
+caller unchanged via the `Output` it already holds (the library returns only the
+filtered text; scout recombines using `Stats.Streams` and the raw streams in its
+`Output`, mirroring snip's "re-emit unconsumed stderr" behavior).
 
 ## Behavior contract
 
 - **No match** → `Matched=false`, `text = out.Stdout` (stderr is left for the
   caller to recombine, matching snip's passthrough behavior), `Filter=""`,
-  `BytesIn/Out` and `TokensIn/Out` both measured against `out.Stdout`,
-  `TokensSaved=0`, `SavingsRatio=0`.
+  `Streams=["stdout"]`, `BytesIn/Out` and `TokensIn/Out` both measured against
+  `out.Stdout`, `TokensSaved=0`, `SavingsRatio=0`. For a stderr-heavy command a
+  no-match therefore reports stdout-only consumed counts; `RawStderrBytes`
+  exposes the stderr scout still holds, so its audit can account for bytes that
+  enter context without the library having filtered them.
+- **Input over `WithMaxInputBytes`** (when set, measured on the assembled
+  pipeline input) → the pipeline is not run: return the assembled raw input with
+  `Degraded=true`, `Err="input exceeds max (N bytes)"`, counts measured against
+  that raw input (`TokensSaved=0`). This is a CPU/ReDoS backstop, not a savings
+  feature.
 - **Filter error** → graceful degradation: `Degraded=true`, `Err` set, `text` =
   raw input, stats computed against raw (so `TokensSaved=0`). Never an error
   return, never a panic.
