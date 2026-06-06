@@ -40,8 +40,8 @@ snip-go/
 **Source-of-truth paths for the verbatim ports** (absolute):
 - `/Users/jrimmer/work/snip/internal/utils/{utils.go,regex.go,utils_test.go,regex_test.go}`
 - `/Users/jrimmer/work/snip/internal/filter/{types.go,actions.go,parser.go,registry.go}`
-- `/Users/jrimmer/work/snip/internal/filter/{actions_test.go,actions_integration_test.go,parser_test.go,registry_test.go,types_test.go}`
-- `/Users/jrimmer/work/snip/filters/*.yaml`
+- `/Users/jrimmer/work/snip/internal/filter/{actions_test.go,parser_test.go,registry_test.go,types_test.go}` (Task 3) and `actions_integration_test.go` (Task 4 — needs fixtures + filters)
+- `/Users/jrimmer/work/snip/filters/*.yaml` (131) and `/Users/jrimmer/work/snip/tests/fixtures/*.txt` (10, for the integration test)
 
 ---
 
@@ -57,8 +57,8 @@ Run:
 cd /Users/jrimmer/work/snip-go
 go mod init github.com/jrimmer/snip-go
 go mod edit -go=1.25
-go mod edit -require=gopkg.in/yaml.v3@v3.0.1
-mkdir -p internal/utils internal/filter internal/pipeline filters
+go get gopkg.in/yaml.v3@v3.0.1   # actually fetches + records in go.sum; `go mod edit -require` would not
+mkdir -p internal/utils internal/filter internal/pipeline filters tests/fixtures
 ```
 
 - [ ] **Step 2: Verify the module builds (empty)**
@@ -114,11 +114,11 @@ git commit -m "feat: port utils package from snip" --author="Jason Rimmer <jason
 
 ## Task 3: Port the filter engine core (verbatim, import path fixed)
 
-`types.go`, `actions.go`, `parser.go`, `registry.go` are pure (stdlib + `yaml` + `internal/utils`). Only `actions.go` references the old `internal/utils` import path; rewrite it. Bring the four copyable test files (`actions_test`, `actions_integration_test`, `parser_test`, `registry_test`, `types_test`). **Do not** copy `loader.go` or `loader_test.go` — they are replaced in Task 4.
+`types.go`, `actions.go`, `parser.go`, `registry.go` are pure (stdlib + `yaml` + `internal/utils`). Only `actions.go` references the old `internal/utils` import path; rewrite it. Bring the four **fixture-free** test files (`actions_test`, `parser_test`, `registry_test`, `types_test`). **Do not** copy `loader.go` or `loader_test.go` (replaced in Task 4) or `actions_integration_test.go` (it reads `tests/fixtures/` and `filters/`, which don't exist until Task 4 — copied there).
 
 **Files:**
 - Create: `internal/filter/{types.go,actions.go,parser.go,registry.go}`
-- Test: `internal/filter/{actions_test.go,actions_integration_test.go,parser_test.go,registry_test.go,types_test.go}`
+- Test: `internal/filter/{actions_test.go,parser_test.go,registry_test.go,types_test.go}`
 
 - [ ] **Step 1: Copy the non-test core files**
 
@@ -134,12 +134,12 @@ cp /Users/jrimmer/work/snip/internal/filter/registry.go internal/filter/registry
 
 Run:
 ```bash
-cp /Users/jrimmer/work/snip/internal/filter/actions_test.go             internal/filter/actions_test.go
-cp /Users/jrimmer/work/snip/internal/filter/actions_integration_test.go internal/filter/actions_integration_test.go
-cp /Users/jrimmer/work/snip/internal/filter/parser_test.go             internal/filter/parser_test.go
-cp /Users/jrimmer/work/snip/internal/filter/registry_test.go           internal/filter/registry_test.go
-cp /Users/jrimmer/work/snip/internal/filter/types_test.go              internal/filter/types_test.go
+cp /Users/jrimmer/work/snip/internal/filter/actions_test.go   internal/filter/actions_test.go
+cp /Users/jrimmer/work/snip/internal/filter/parser_test.go    internal/filter/parser_test.go
+cp /Users/jrimmer/work/snip/internal/filter/registry_test.go  internal/filter/registry_test.go
+cp /Users/jrimmer/work/snip/internal/filter/types_test.go     internal/filter/types_test.go
 ```
+(`actions_integration_test.go` is intentionally **not** copied here — see Task 4.)
 
 - [ ] **Step 3: Rewrite the import path in every copied file**
 
@@ -158,7 +158,7 @@ Expected: `CLEAN`
 - [ ] **Step 5: Run the ported engine tests**
 
 Run: `go test ./internal/filter/...`
-Expected: `ok  github.com/jrimmer/snip-go/internal/filter` (actions, parser, registry, types tests all pass).
+Expected: `ok  github.com/jrimmer/snip-go/internal/filter` (actions, parser, registry, types tests pass; the integration test arrives in Task 4).
 
 - [ ] **Step 6: Commit**
 
@@ -174,17 +174,24 @@ git commit -m "feat: port filter engine core (types, actions, parser, registry)"
 Replace snip's filesystem+trust+global-`EmbeddedFS` loader with a single `fs.FS`-based loader. The embedded filters live under `filters/` and are exposed via `embed.go`; `New` will pass a sub-FS into `LoadFS`. `WithExtraFilters` reuses the same `LoadFS`.
 
 **Files:**
-- Create: `filters/*.yaml` (copied), `embed.go`, `internal/filter/loader.go`, `sync-filters.sh`
+- Create: `filters/*.yaml` (copied), `tests/fixtures/*.txt` (copied), `embed.go`, `internal/filter/loader.go`, `internal/filter/actions_integration_test.go` (copied), `sync-filters.sh`
 - Test: `internal/filter/loader_test.go`
 
-- [ ] **Step 1: Copy the 131 filter YAML files**
+- [ ] **Step 1: Copy the 131 filter YAML files and the integration-test fixtures**
+
+The integration test (deferred from Task 3) reads raw-output fixtures from
+`tests/fixtures/` and re-parses filters from `filters/`; both must exist before
+it can run. Copy all three sets now.
 
 Run:
 ```bash
 cp /Users/jrimmer/work/snip/filters/*.yaml filters/
-ls filters/*.yaml | wc -l
+cp /Users/jrimmer/work/snip/tests/fixtures/*.txt tests/fixtures/
+cp /Users/jrimmer/work/snip/internal/filter/actions_integration_test.go internal/filter/actions_integration_test.go
+sed -i '' 's#github.com/edouard-claude/snip/internal/#github.com/jrimmer/snip-go/internal/#g' internal/filter/actions_integration_test.go
+echo "filters=$(ls filters/*.yaml | wc -l | tr -d ' ') fixtures=$(ls tests/fixtures/*.txt | wc -l | tr -d ' ')"
 ```
-Expected: `131`
+Expected: `filters=131 fixtures=10` (on Linux, drop the `''` after `sed -i`).
 
 - [ ] **Step 2: Create `embed.go`**
 
@@ -287,10 +294,10 @@ func LoadFS(fsys fs.FS) ([]Filter, error) {
 Run: `go test ./internal/filter/ -run TestLoadFS -v`
 Expected: PASS for both `TestLoadFS_ParsesYAML` and `TestLoadFS_InvalidFilterErrors`.
 
-- [ ] **Step 7: Run the whole filter package (ported + new)**
+- [ ] **Step 7: Run the whole filter package (ported + new + integration)**
 
 Run: `go test ./internal/filter/...`
-Expected: `ok` — no symbol collisions with the ported files.
+Expected: `ok` — the loader tests, the four unit tests, and the integration test (now that `filters/` and `tests/fixtures/` exist) all pass, with no symbol collisions.
 
 - [ ] **Step 8: Write `sync-filters.sh` for drift control**
 
@@ -302,6 +309,7 @@ set -euo pipefail
 SNIP="${1:-../snip}"
 
 cp "$SNIP"/filters/*.yaml filters/
+cp "$SNIP"/tests/fixtures/*.txt tests/fixtures/
 
 for f in types actions parser registry; do
   cp "$SNIP/internal/filter/$f.go" "internal/filter/$f.go"
@@ -329,8 +337,8 @@ chmod +x sync-filters.sh
 - [ ] **Step 9: Commit**
 
 ```bash
-git add embed.go filters internal/filter/loader.go internal/filter/loader_test.go sync-filters.sh
-git commit -m "feat: embed filters and add fs.FS-based loader" --author="Jason Rimmer <jason@rimmer.net>"
+git add embed.go filters tests/fixtures internal/filter/loader.go internal/filter/loader_test.go internal/filter/actions_integration_test.go sync-filters.sh
+git commit -m "feat: embed filters, fixtures, and fs.FS-based loader" --author="Jason Rimmer <jason@rimmer.net>"
 ```
 
 ---
@@ -355,19 +363,22 @@ import (
 	"github.com/jrimmer/snip-go/internal/filter"
 )
 
-func TestApply_HeadKeepsFirstN(t *testing.T) {
+// Note: don't assert on `head` here — that action appends a "+N more lines"
+// footer, so head(2) over 4 lines yields "a\nb\n+2 more lines\n", not "a\nb\n".
+// keep_lines is a clean subset filter with no footer.
+func TestApply_KeepLinesKeepsMatches(t *testing.T) {
 	f := &filter.Filter{
 		Name: "t",
 		Pipeline: filter.Pipeline{
-			{ActionName: "head", Params: map[string]any{"n": 2}},
+			{ActionName: "keep_lines", Params: map[string]any{"pattern": "KEEP"}},
 		},
 	}
-	out, err := Apply(f, "a\nb\nc\nd\n")
+	out, err := Apply(f, "KEEP a\ndrop b\nKEEP c\n")
 	if err != nil {
 		t.Fatalf("Apply: %v", err)
 	}
-	if out != "a\nb\n" {
-		t.Fatalf("want \"a\\nb\\n\", got %q", out)
+	if out != "KEEP a\nKEEP c\n" {
+		t.Fatalf("want \"KEEP a\\nKEEP c\\n\", got %q", out)
 	}
 }
 
